@@ -7,3 +7,4 @@ pandas
 numpy
 yfinance==1.4.1
 certifi
+boto3

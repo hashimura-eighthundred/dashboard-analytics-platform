@@ -2,8 +2,11 @@
 
 import json
 import logging
+import os
 from datetime import datetime
 from pathlib import Path
+
+import boto3
 
 from claude_agent_sdk import (
     AssistantMessage,
@@ -33,6 +36,15 @@ REPORT_TYPE_LABELS = {
 logger = logging.getLogger(__name__)
 
 
+def _upload_to_s3(local_path: str, s3_filename: str) -> str:
+    bucket = os.environ["STORAGE_BUCKET"]
+    prefix = os.environ.get("STORAGE_PREFIX", "")
+    key = f"{prefix}{s3_filename}"
+    s3 = boto3.client("s3")
+    s3.upload_file(local_path, bucket, key)
+    return key
+
+
 @tool(
     "save_report",
     "生成した市場レポートをmarkdownファイルとして保存する。report_typeはdaily/weekly/monthlyのいずれか。",
@@ -47,7 +59,16 @@ async def save_report_tool(args: dict) -> dict:
     path = out_dir / f"{report_type}.md"
     path.write_text(content, encoding="utf-8")
     logger.info("REPORT SAVED: %s", path)
-    return {"content": [{"type": "text", "text": f"保存完了: {path}"}]}
+
+    s3_key = None
+    if os.environ.get("STORAGE_BUCKET"):
+        s3_key = _upload_to_s3(str(path), f"reports/{date_str}/{report_type}.md")
+        logger.info("REPORT UPLOADED TO S3: %s", s3_key)
+
+    msg = f"保存完了: {path}"
+    if s3_key:
+        msg += f" (S3: {s3_key})"
+    return {"content": [{"type": "text", "text": msg}]}
 
 
 def _create_options(system_prompt: str) -> ClaudeAgentOptions:
