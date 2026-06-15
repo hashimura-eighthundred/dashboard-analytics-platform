@@ -1,0 +1,6 @@
+.env
+__pycache__/
+*.pyc
+combined_ca_bundle.crt
+logs/
+reports/

@@ -1,0 +1,9 @@
+flask
+anyio
+claude-agent-sdk
+python-dotenv
+requests
+pandas
+numpy
+yfinance==1.4.1
+certifi
