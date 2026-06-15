@@ -4,3 +4,4 @@ __pycache__/
 combined_ca_bundle.crt
 logs/
 reports/
+.cache/

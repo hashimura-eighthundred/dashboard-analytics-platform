@@ -2,12 +2,12 @@
 
 const PERIODS = ['1d', '1wk', '1mo', '1y'];
 const PERIOD_LABELS = { '1d': '1日', '1wk': '1週間', '1mo': '1か月', '1y': '1年' };
-const TYPE_LABELS = { daily: '直近1日', weekly: '直近1週間', monthly: '直近1か月' };
+const TYPE_LABELS = { daily: '日次', weekly: '週次', monthly: '月次' };
 
 let currentPeriod = '1mo';
 let refreshCountdown = 300;
 let refreshTimer = null;
-let activeReportBtn = null;
+let currentReportType = 'daily';
 
 // ---- Plotly helpers ----
 
@@ -15,7 +15,7 @@ const PLOTLY_LAYOUT_BASE = {
   paper_bgcolor: 'transparent',
   plot_bgcolor: 'transparent',
   font: { color: '#8b949e', size: 11 },
-  margin: { l: 50, r: 20, t: 10, b: 40 },
+  margin: { l: 12, r: 64, t: 40, b: 40 },
   xaxis: {
     gridcolor: '#21262d',
     linecolor: '#30363d',
@@ -57,7 +57,7 @@ async function fetchChart(ticker, divId, title) {
     const trace = buildTrace(data, ticker);
     const layout = {
       ...PLOTLY_LAYOUT_BASE,
-      title: { text: title, font: { color: '#c9d1d9', size: 13 }, x: 0.02 },
+      title: { text: title, font: { color: '#c9d1d9', size: 13 }, x: 0.02, xanchor: 'left' },
     };
     Plotly.newPlot(divId, [trace], layout, { responsive: true, displayModeBar: false });
   } catch (e) {
@@ -107,142 +107,151 @@ function startRefreshTimer() {
   }, 1000);
 }
 
-// ---- Tabs ----
+// ---- Report section ----
 
-function initTabs() {
-  document.querySelectorAll('.tab-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-      document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
-      btn.classList.add('active');
-      document.getElementById(`tab-${btn.dataset.tab}`).classList.add('active');
-      if (btn.dataset.tab === 'reports') loadReportList();
-    });
-  });
+function getTodayStr() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}${m}${d}`;
 }
 
-// ---- Report list ----
+async function loadTodayReport(type) {
+  const area = document.getElementById('report-content-area');
+  area.innerHTML = '<div class="loading">読み込み中...</div>';
 
-async function loadReportList() {
-  const container = document.getElementById('report-list-inner');
-  container.innerHTML = '<div class="loading">読み込み中...</div>';
+  const today = getTodayStr();
   try {
-    const res = await fetch('/api/reports');
-    const items = await res.json();
-    if (items.length === 0) {
-      container.innerHTML = '<div class="loading">レポートがありません</div>';
+    const res = await fetch(`/api/reports/${today}/${type}`);
+    if (res.status === 404) {
+      renderEmptyState(area, type);
       return;
     }
-    container.innerHTML = '';
-    items.forEach(item => {
-      const group = document.createElement('div');
-      group.className = 'report-date-group';
-      const label = document.createElement('div');
-      label.className = 'report-date-label';
-      label.textContent = formatDate(item.date);
-      group.appendChild(label);
-      item.types.forEach(type => {
-        const btn = document.createElement('button');
-        btn.className = 'report-item-btn';
-        btn.textContent = TYPE_LABELS[type] || type;
-        btn.dataset.date = item.date;
-        btn.dataset.type = type;
-        btn.addEventListener('click', () => {
-          if (activeReportBtn) activeReportBtn.classList.remove('active');
-          btn.classList.add('active');
-          activeReportBtn = btn;
-          loadReport(item.date, type);
-        });
-        group.appendChild(btn);
-      });
-      container.appendChild(group);
-    });
-  } catch (e) {
-    container.innerHTML = `<div class="loading" style="color:#f85149">エラー: ${e.message}</div>`;
-  }
-}
-
-function formatDate(dateStr) {
-  // "20260615" → "2026/06/15"
-  return `${dateStr.slice(0, 4)}/${dateStr.slice(4, 6)}/${dateStr.slice(6, 8)}`;
-}
-
-async function loadReport(date, type) {
-  const viewer = document.getElementById('report-viewer');
-  viewer.innerHTML = '<div class="loading">読み込み中...</div>';
-  try {
-    const res = await fetch(`/api/reports/${date}/${type}`);
     const data = await res.json();
-    if (data.error) throw new Error(data.error);
-    viewer.innerHTML = marked.parse(data.content);
+    if (data.error) {
+      renderEmptyState(area, type);
+      return;
+    }
+    area.innerHTML = `<div class="report-viewer">${marked.parse(data.content)}</div>`;
   } catch (e) {
-    viewer.innerHTML = `<div class="loading" style="color:#f85149">エラー: ${e.message}</div>`;
+    renderEmptyState(area, type);
   }
 }
 
-// ---- Report generation ----
+function renderEmptyState(area, type) {
+  area.innerHTML = `
+    <div class="report-empty">
+      <p class="report-empty-msg">レポートが未作成です。</p>
+      <button class="btn-generate" id="generate-btn" data-type="${type}">
+        ${TYPE_LABELS[type]}レポートを作成
+      </button>
+      <div id="generate-log" class="generate-log"></div>
+    </div>
+  `;
+  document.getElementById('generate-btn').addEventListener('click', () => startGenerate(type));
+}
 
-function initGeneratePanel() {
+function startGenerate(type) {
   const btn = document.getElementById('generate-btn');
   const log = document.getElementById('generate-log');
-  const select = document.getElementById('report-type-select');
+  btn.disabled = true;
+  log.className = 'generate-log visible';
+  log.textContent = `[${TYPE_LABELS[type]}] レポート生成を開始します...\n`;
 
-  btn.addEventListener('click', () => {
-    const type = select.value;
-    btn.disabled = true;
-    log.className = 'generate-log visible';
-    log.textContent = `[${type}] レポート生成を開始します...\n`;
+  const src = new EventSource(`/api/generate-report?type=${type}`);
 
-    const src = new EventSource(`/api/generate-report?type=${type}`);
-
-    src.addEventListener('tool_start', e => {
-      const d = JSON.parse(e.data);
-      log.textContent += `🔧 ツール: ${d.name}\n`;
-      log.scrollTop = log.scrollHeight;
-    });
-
-    src.addEventListener('delta', e => {
-      const d = JSON.parse(e.data);
-      log.textContent += d.text;
-      log.scrollTop = log.scrollHeight;
-    });
-
-    src.addEventListener('done', e => {
-      src.close();
-      btn.disabled = false;
-      log.textContent += `\n✅ 保存完了\n`;
-      log.scrollTop = log.scrollHeight;
-      loadReportList();
-    });
-
-    src.addEventListener('error', e => {
-      src.close();
-      btn.disabled = false;
-      try {
-        const d = JSON.parse(e.data);
-        log.textContent += `\n❌ エラー: ${d.message}\n`;
-      } catch {
-        log.textContent += '\n❌ 接続エラー\n';
-      }
-      log.scrollTop = log.scrollHeight;
-    });
-
-    // fallback: EventSource の onerror (接続失敗)
-    src.onerror = () => {
-      if (src.readyState === EventSource.CLOSED) return;
-      src.close();
-      btn.disabled = false;
-      log.textContent += '\n❌ SSE接続が切断されました\n';
-    };
+  src.addEventListener('tool_start', e => {
+    const d = JSON.parse(e.data);
+    log.textContent += `🔧 ツール: ${d.name}\n`;
+    log.scrollTop = log.scrollHeight;
   });
+
+  src.addEventListener('delta', e => {
+    const d = JSON.parse(e.data);
+    log.textContent += d.text;
+    log.scrollTop = log.scrollHeight;
+  });
+
+  src.addEventListener('done', () => {
+    src.close();
+    log.textContent += `\n✅ 保存完了\n`;
+    log.scrollTop = log.scrollHeight;
+    setTimeout(() => loadTodayReport(type), 500);
+  });
+
+  src.addEventListener('error', e => {
+    src.close();
+    btn.disabled = false;
+    try {
+      const d = JSON.parse(e.data);
+      log.textContent += `\n❌ エラー: ${d.message}\n`;
+    } catch {
+      log.textContent += '\n❌ 接続エラー\n';
+    }
+    log.scrollTop = log.scrollHeight;
+  });
+
+  src.onerror = () => {
+    if (src.readyState === EventSource.CLOSED) return;
+    src.close();
+    btn.disabled = false;
+    log.textContent += '\n❌ SSE接続が切断されました\n';
+  };
+}
+
+function initReportSection() {
+  document.querySelectorAll('.report-type-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.report-type-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      currentReportType = btn.dataset.type;
+      loadTodayReport(currentReportType);
+    });
+  });
+  loadTodayReport(currentReportType);
 }
 
 // ---- Init ----
 
+function initResizeHandle() {
+  const handle = document.getElementById('resize-handle');
+  const chartsRow = document.querySelector('.charts-row');
+  let dragging = false;
+  let startY = 0;
+  let startHeight = 0;
+
+  handle.addEventListener('mousedown', e => {
+    dragging = true;
+    startY = e.clientY;
+    startHeight = chartsRow.offsetHeight;
+    handle.classList.add('dragging');
+    document.body.style.cursor = 'ns-resize';
+    document.body.style.userSelect = 'none';
+  });
+
+  document.addEventListener('mousemove', e => {
+    if (!dragging) return;
+    const delta = e.clientY - startY;
+    const newHeight = Math.max(120, Math.min(startHeight + delta, window.innerHeight - 200));
+    chartsRow.style.height = newHeight + 'px';
+  });
+
+  document.addEventListener('mouseup', () => {
+    if (!dragging) return;
+    dragging = false;
+    handle.classList.remove('dragging');
+    document.body.style.cursor = '';
+    document.body.style.userSelect = '';
+    Plotly.Plots.resize(document.getElementById('chart-gspc'));
+    Plotly.Plots.resize(document.getElementById('chart-usdjpy'));
+  });
+}
+
 document.addEventListener('DOMContentLoaded', () => {
-  initTabs();
   initPeriodSelector();
   fetchCharts();
   startRefreshTimer();
-  initGeneratePanel();
+  initReportSection();
+  initResizeHandle();
 });

@@ -1,5 +1,6 @@
-"""Market data fetching with in-memory TTL cache."""
+"""Market data fetching with in-memory TTL cache and local file cache for historical periods."""
 
+import json
 import os
 from datetime import datetime
 from pathlib import Path
@@ -61,6 +62,28 @@ PERIOD_CONFIG = {
 CACHE_TTL = 300  # seconds
 _cache: dict = {}
 
+FILE_CACHE_PERIODS = {"1mo", "1y"}
+_FILE_CACHE_DIR = _PROJECT / ".cache"
+
+
+def _file_cache_path(ticker_key: str, period: str) -> Path:
+    today = datetime.utcnow().strftime("%Y-%m-%d")
+    return _FILE_CACHE_DIR / f"{ticker_key}_{period}_{today}.json"
+
+
+def _load_file_cache(ticker_key: str, period: str) -> dict | None:
+    path = _file_cache_path(ticker_key, period)
+    if path.exists():
+        return json.loads(path.read_text(encoding="utf-8"))
+    return None
+
+
+def _save_file_cache(ticker_key: str, period: str, data: dict) -> None:
+    _FILE_CACHE_DIR.mkdir(exist_ok=True)
+    _file_cache_path(ticker_key, period).write_text(
+        json.dumps(data, ensure_ascii=False), encoding="utf-8"
+    )
+
 
 def get_data(ticker_key: str, period: str) -> dict:
     cache_key = (ticker_key, period)
@@ -70,6 +93,12 @@ def get_data(ticker_key: str, period: str) -> dict:
         fetched_at, data = _cache[cache_key]
         if (now - fetched_at).total_seconds() < CACHE_TTL:
             return data
+
+    if period in FILE_CACHE_PERIODS:
+        cached = _load_file_cache(ticker_key, period)
+        if cached is not None:
+            _cache[cache_key] = (now, cached)
+            return cached
 
     symbol = TICKER_MAP.get(ticker_key, ticker_key)
     cfg = PERIOD_CONFIG.get(period, PERIOD_CONFIG["1mo"])
@@ -104,6 +133,8 @@ def get_data(ticker_key: str, period: str) -> dict:
         "low":   _to_list("Low"),
         "close": _to_list("Close"),
     }
+    if period in FILE_CACHE_PERIODS:
+        _save_file_cache(ticker_key, period, data)
     _cache[cache_key] = (now, data)
     return data
 
